@@ -49,6 +49,10 @@ public final class FailoverGroupConnection: OutboundConnection, @unchecked Senda
         lifecycle.withLock { $0.chain.isEmpty ? [groupName] : $0.chain }
     }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        lifecycle.withLock { $0.active?.connectionMetadata ?? OutboundConnectionMetadata() }
+    }
+
     public func open() async throws {
         let task: Task<(chain: [String], connection: any OutboundConnection), Error> = lifecycle.withLock { life in
             if let active = life.active {

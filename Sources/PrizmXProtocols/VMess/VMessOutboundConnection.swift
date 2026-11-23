@@ -17,6 +17,7 @@ public final class VMessOutboundConnection: OutboundConnection, @unchecked Senda
     public let command: VMessCommand
 
     public var state: OutboundConnectionState { transport.state }
+    public var connectionMetadata: OutboundConnectionMetadata { transport.metadata }
 
     private let commandKey: [UInt8]
     private let settings: StreamSettings

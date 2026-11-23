@@ -45,8 +45,13 @@ public struct AnyTLSServerIdentity: Hashable, Sendable {
 
 /// What a stream needs from its session (seam for tests).
 protocol AnyTLSSessionCore: AnyObject, Sendable {
+    var sessionMetadata: OutboundConnectionMetadata { get }
     func send(_ frame: AnyTLSFrame) async throws
     func closeStream(_ id: UInt32) async
+}
+
+extension AnyTLSSessionCore {
+    var sessionMetadata: OutboundConnectionMetadata { OutboundConnectionMetadata() }
 }
 
 /// One stream inside an `AnyTLSSession`. Feeds `OutboundConnection` adapters:
@@ -58,6 +63,15 @@ public final class AnyTLSSessionStream: @unchecked Sendable {
 
     public let id: UInt32
     public let target: Endpoint
+
+    public var metadata: OutboundConnectionMetadata {
+        var meta = core.sessionMetadata
+        if id > 1 {
+            meta.reuseCount = Int(id)
+            meta.reuseProtocol = "AnyTLS"
+        }
+        return meta
+    }
 
     private let core: AnyTLSSessionCore
     private let lock = NSLock()
@@ -336,6 +350,11 @@ public final class AnyTLSSession: AnyTLSSessionCore, @unchecked Sendable {
     private struct Wire: Sendable {
         var connection: NWConnection?
         var pumpTask: Task<Void, Never>?
+        var metadata = OutboundConnectionMetadata()
+    }
+
+    var sessionMetadata: OutboundConnectionMetadata {
+        wire.withLock { $0.metadata }
     }
 
     private var connection: NWConnection? {
@@ -446,7 +465,11 @@ public final class AnyTLSSession: AnyTLSSessionCore, @unchecked Sendable {
     }
 
     private func attach(_ nw: NWConnection) {
-        wire.withLock { $0.connection = nw }
+        let meta = OutboundConnectionMetadata.from(nw)
+        wire.withLock {
+            $0.connection = nw
+            $0.metadata = meta
+        }
         let task = Task<Void, Never> { [weak self] in
             await self?.pump()
         }

@@ -10,6 +10,7 @@ public final class HTTPConnectOutboundConnection: OutboundConnection, @unchecked
     public let server: Endpoint
 
     public var state: OutboundConnectionState { stream.state }
+    public var connectionMetadata: OutboundConnectionMetadata { stream.transport.metadata }
 
     private let stream: HandshakeStream
 

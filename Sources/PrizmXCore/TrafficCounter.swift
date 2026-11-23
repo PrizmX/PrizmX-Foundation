@@ -48,6 +48,15 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
     /// Bytes that went DIRECT (proxy = uplink/downlink minus these).
     public var directUplinkBytes: UInt64
     public var directDownlinkBytes: UInt64
+    /// Direct / Proxy directional bytes split by transport (TCP vs UDP).
+    public var directTCPUplinkBytes: UInt64
+    public var directTCPDownlinkBytes: UInt64
+    public var directUDPUplinkBytes: UInt64
+    public var directUDPDownlinkBytes: UInt64
+    public var proxyTCPUplinkBytes: UInt64
+    public var proxyTCPDownlinkBytes: UInt64
+    public var proxyUDPUplinkBytes: UInt64
+    public var proxyUDPDownlinkBytes: UInt64
     /// Cumulative bytes per rule policy (`FlowRoute.policy`, proxied traffic
     /// only: direct is in the direct counters) / domain, capped to the top
     /// entries so the 1s IPC poll stays small.
@@ -70,6 +79,9 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
     public var domainUDPBytes: [String: UInt64]
     public var policyTCPBytes: [String: UInt64]
     public var policyUDPBytes: [String: UInt64]
+    /// Per-policy directional TCP / UDP bytes (for per-group Traffic cards).
+    public var policyTCPTraffic: [String: TrafficByteCount]
+    public var policyUDPTraffic: [String: TrafficByteCount]
     /// Cumulative bytes per exit (`FlowRoute.exit`: `DIRECT` or a node),
     /// direct included.
     public var exitBytes: [String: TrafficByteCount]
@@ -92,6 +104,14 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         udpConnections: Int = 0,
         directUplinkBytes: UInt64 = 0,
         directDownlinkBytes: UInt64 = 0,
+        directTCPUplinkBytes: UInt64 = 0,
+        directTCPDownlinkBytes: UInt64 = 0,
+        directUDPUplinkBytes: UInt64 = 0,
+        directUDPDownlinkBytes: UInt64 = 0,
+        proxyTCPUplinkBytes: UInt64 = 0,
+        proxyTCPDownlinkBytes: UInt64 = 0,
+        proxyUDPUplinkBytes: UInt64 = 0,
+        proxyUDPDownlinkBytes: UInt64 = 0,
         policyBytes: [String: TrafficByteCount] = [:],
         domainBytes: [String: TrafficByteCount] = [:],
         appBytes: [String: TrafficByteCount] = [:],
@@ -104,6 +124,8 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         domainUDPBytes: [String: UInt64] = [:],
         policyTCPBytes: [String: UInt64] = [:],
         policyUDPBytes: [String: UInt64] = [:],
+        policyTCPTraffic: [String: TrafficByteCount] = [:],
+        policyUDPTraffic: [String: TrafficByteCount] = [:],
         exitBytes: [String: TrafficByteCount] = [:],
         exitTCPBytes: [String: UInt64] = [:],
         exitUDPBytes: [String: UInt64] = [:],
@@ -119,6 +141,14 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         self.udpConnections = udpConnections
         self.directUplinkBytes = directUplinkBytes
         self.directDownlinkBytes = directDownlinkBytes
+        self.directTCPUplinkBytes = directTCPUplinkBytes
+        self.directTCPDownlinkBytes = directTCPDownlinkBytes
+        self.directUDPUplinkBytes = directUDPUplinkBytes
+        self.directUDPDownlinkBytes = directUDPDownlinkBytes
+        self.proxyTCPUplinkBytes = proxyTCPUplinkBytes
+        self.proxyTCPDownlinkBytes = proxyTCPDownlinkBytes
+        self.proxyUDPUplinkBytes = proxyUDPUplinkBytes
+        self.proxyUDPDownlinkBytes = proxyUDPDownlinkBytes
         self.policyBytes = policyBytes
         self.domainBytes = domainBytes
         self.appBytes = appBytes
@@ -131,6 +161,8 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         self.domainUDPBytes = domainUDPBytes
         self.policyTCPBytes = policyTCPBytes
         self.policyUDPBytes = policyUDPBytes
+        self.policyTCPTraffic = policyTCPTraffic
+        self.policyUDPTraffic = policyUDPTraffic
         self.exitBytes = exitBytes
         self.exitTCPBytes = exitTCPBytes
         self.exitUDPBytes = exitUDPBytes
@@ -179,6 +211,14 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
             udpConnections: udpConnections + other.udpConnections,
             directUplinkBytes: directUplinkBytes &+ other.directUplinkBytes,
             directDownlinkBytes: directDownlinkBytes &+ other.directDownlinkBytes,
+            directTCPUplinkBytes: directTCPUplinkBytes &+ other.directTCPUplinkBytes,
+            directTCPDownlinkBytes: directTCPDownlinkBytes &+ other.directTCPDownlinkBytes,
+            directUDPUplinkBytes: directUDPUplinkBytes &+ other.directUDPUplinkBytes,
+            directUDPDownlinkBytes: directUDPDownlinkBytes &+ other.directUDPDownlinkBytes,
+            proxyTCPUplinkBytes: proxyTCPUplinkBytes &+ other.proxyTCPUplinkBytes,
+            proxyTCPDownlinkBytes: proxyTCPDownlinkBytes &+ other.proxyTCPDownlinkBytes,
+            proxyUDPUplinkBytes: proxyUDPUplinkBytes &+ other.proxyUDPUplinkBytes,
+            proxyUDPDownlinkBytes: proxyUDPDownlinkBytes &+ other.proxyUDPDownlinkBytes,
             policyBytes: mergeMap(policyBytes, other.policyBytes),
             domainBytes: mergeMap(domainBytes, other.domainBytes),
             appBytes: mergeMap(appBytes, other.appBytes),
@@ -193,6 +233,8 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
             domainUDPBytes: mergeCount(domainUDPBytes, other.domainUDPBytes),
             policyTCPBytes: mergeCount(policyTCPBytes, other.policyTCPBytes),
             policyUDPBytes: mergeCount(policyUDPBytes, other.policyUDPBytes),
+            policyTCPTraffic: mergeMap(policyTCPTraffic, other.policyTCPTraffic),
+            policyUDPTraffic: mergeMap(policyUDPTraffic, other.policyUDPTraffic),
             exitBytes: mergeMap(exitBytes, other.exitBytes),
             exitTCPBytes: mergeCount(exitTCPBytes, other.exitTCPBytes),
             exitUDPBytes: mergeCount(exitUDPBytes, other.exitUDPBytes),
@@ -231,10 +273,15 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         case uplinkBytes, downlinkBytes, activeConnections
         case tcpConnections, udpConnections
         case directUplinkBytes, directDownlinkBytes
+        case directTCPUplinkBytes, directTCPDownlinkBytes
+        case directUDPUplinkBytes, directUDPDownlinkBytes
+        case proxyTCPUplinkBytes, proxyTCPDownlinkBytes
+        case proxyUDPUplinkBytes, proxyUDPDownlinkBytes
         case policyBytes, domainBytes, appBytes, appNames
         case activeFlows, recentFlows
         case appTCPBytes, appUDPBytes, domainTCPBytes, domainUDPBytes
         case policyTCPBytes, policyUDPBytes
+        case policyTCPTraffic, policyUDPTraffic
         case exitBytes, exitTCPBytes, exitUDPBytes
         case groupSelections, rateHistory
     }
@@ -256,6 +303,14 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         }
         directUplinkBytes = try container.decode(UInt64.self, forKey: .directUplinkBytes)
         directDownlinkBytes = try container.decode(UInt64.self, forKey: .directDownlinkBytes)
+        directTCPUplinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .directTCPUplinkBytes) ?? 0
+        directTCPDownlinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .directTCPDownlinkBytes) ?? 0
+        directUDPUplinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .directUDPUplinkBytes) ?? 0
+        directUDPDownlinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .directUDPDownlinkBytes) ?? 0
+        proxyTCPUplinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .proxyTCPUplinkBytes) ?? 0
+        proxyTCPDownlinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .proxyTCPDownlinkBytes) ?? 0
+        proxyUDPUplinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .proxyUDPUplinkBytes) ?? 0
+        proxyUDPDownlinkBytes = try container.decodeIfPresent(UInt64.self, forKey: .proxyUDPDownlinkBytes) ?? 0
         policyBytes = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .policyBytes) ?? [:]
         domainBytes = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .domainBytes) ?? [:]
         appBytes = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .appBytes) ?? [:]
@@ -268,6 +323,8 @@ public struct TrafficSnapshot: Sendable, Hashable, Codable, Equatable {
         domainUDPBytes = try container.decodeIfPresent([String: UInt64].self, forKey: .domainUDPBytes) ?? [:]
         policyTCPBytes = try container.decodeIfPresent([String: UInt64].self, forKey: .policyTCPBytes) ?? [:]
         policyUDPBytes = try container.decodeIfPresent([String: UInt64].self, forKey: .policyUDPBytes) ?? [:]
+        policyTCPTraffic = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .policyTCPTraffic) ?? [:]
+        policyUDPTraffic = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .policyUDPTraffic) ?? [:]
         exitBytes = try container.decodeIfPresent([String: TrafficByteCount].self, forKey: .exitBytes) ?? [:]
         exitTCPBytes = try container.decodeIfPresent([String: UInt64].self, forKey: .exitTCPBytes) ?? [:]
         exitUDPBytes = try container.decodeIfPresent([String: UInt64].self, forKey: .exitUDPBytes) ?? [:]
@@ -295,6 +352,20 @@ public struct FlowRecord: Sendable, Hashable, Codable, Equatable, Identifiable {
     /// Remote socket of the inbound connection (mixed-port client). Optional
     /// so older tunnel snapshots still decode.
     public var sourceHost: String?
+    /// Outbound dial / handshake duration in milliseconds (`outbound.open()`).
+    public var handshakeMilliseconds: Int?
+    /// Rule matching duration in microseconds (`resolveAndDispatch`).
+    public var ruleMatchMicroseconds: Int?
+    /// Resolved destination or dialed IP address, when known.
+    public var remoteAddress: String?
+    /// Physical egress interface name (e.g. `"en0"`, `"pdp_ip0"`).
+    public var interfaceName: String?
+    /// Negotiated TLS version and cipher suite (e.g. `"TLS 1.3 TLS_AES_128_GCM_SHA256"`).
+    public var tlsInfo: String?
+    /// Session reuse count for multiplexed protocols (e.g. AnyTLS stream index > 1).
+    public var reuseCount: Int?
+    /// Protocol name for reused sessions (e.g. `"AnyTLS"`).
+    public var reuseProtocol: String?
 
     public init(
         id: UUID = UUID(),
@@ -310,7 +381,14 @@ public struct FlowRecord: Sendable, Hashable, Codable, Equatable, Identifiable {
         rule: String = "",
         attribution: FlowAttribution? = nil,
         serial: UInt64? = nil,
-        sourceHost: String? = nil
+        sourceHost: String? = nil,
+        handshakeMilliseconds: Int? = nil,
+        ruleMatchMicroseconds: Int? = nil,
+        remoteAddress: String? = nil,
+        interfaceName: String? = nil,
+        tlsInfo: String? = nil,
+        reuseCount: Int? = nil,
+        reuseProtocol: String? = nil
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -326,6 +404,13 @@ public struct FlowRecord: Sendable, Hashable, Codable, Equatable, Identifiable {
         self.attribution = attribution
         self.serial = serial
         self.sourceHost = sourceHost
+        self.handshakeMilliseconds = handshakeMilliseconds
+        self.ruleMatchMicroseconds = ruleMatchMicroseconds
+        self.remoteAddress = remoteAddress
+        self.interfaceName = interfaceName
+        self.tlsInfo = tlsInfo
+        self.reuseCount = reuseCount
+        self.reuseProtocol = reuseProtocol
     }
 }
 
@@ -344,6 +429,14 @@ public final class TrafficCounter: Sendable {
         var open: [UUID: FlowRecord] = [:]
         var directUp: UInt64 = 0
         var directDown: UInt64 = 0
+        var directTCPUp: UInt64 = 0
+        var directTCPDown: UInt64 = 0
+        var directUDPUp: UInt64 = 0
+        var directUDPDown: UInt64 = 0
+        var proxyTCPUp: UInt64 = 0
+        var proxyTCPDown: UInt64 = 0
+        var proxyUDPUp: UInt64 = 0
+        var proxyUDPDown: UInt64 = 0
         var policy: [String: TrafficByteCount] = [:]
         var domains: [String: TrafficByteCount] = [:]
         var apps: [String: TrafficByteCount] = [:]
@@ -354,6 +447,8 @@ public final class TrafficCounter: Sendable {
         var domainUDP: [String: UInt64] = [:]
         var policyTCP: [String: UInt64] = [:]
         var policyUDP: [String: UInt64] = [:]
+        var policyTCPTraffic: [String: TrafficByteCount] = [:]
+        var policyUDPTraffic: [String: TrafficByteCount] = [:]
         var exits: [String: TrafficByteCount] = [:]
         var exitTCP: [String: UInt64] = [:]
         var exitUDP: [String: UInt64] = [:]
@@ -421,7 +516,35 @@ public final class TrafficCounter: Sendable {
             if route.isDirect {
                 state.directUp &+= up
                 state.directDown &+= down
+                switch transport {
+                case .tcp:
+                    state.directTCPUp &+= up
+                    state.directTCPDown &+= down
+                case .udp:
+                    state.directUDPUp &+= up
+                    state.directUDPDown &+= down
+                case nil:
+                    break
+                }
             } else {
+                switch transport {
+                case .tcp:
+                    state.proxyTCPUp &+= up
+                    state.proxyTCPDown &+= down
+                    var p = state.policyTCPTraffic[route.policy] ?? TrafficByteCount()
+                    p.up &+= up
+                    p.down &+= down
+                    state.policyTCPTraffic[route.policy] = p
+                case .udp:
+                    state.proxyUDPUp &+= up
+                    state.proxyUDPDown &+= down
+                    var p = state.policyUDPTraffic[route.policy] ?? TrafficByteCount()
+                    p.up &+= up
+                    p.down &+= down
+                    state.policyUDPTraffic[route.policy] = p
+                case nil:
+                    break
+                }
                 var count = state.policy[route.policy] ?? TrafficByteCount()
                 count.up &+= up
                 count.down &+= down
@@ -559,6 +682,14 @@ public final class TrafficCounter: Sendable {
                 udpConnections: state.udpActive,
                 directUplinkBytes: state.directUp,
                 directDownlinkBytes: state.directDown,
+                directTCPUplinkBytes: state.directTCPUp,
+                directTCPDownlinkBytes: state.directTCPDown,
+                directUDPUplinkBytes: state.directUDPUp,
+                directUDPDownlinkBytes: state.directUDPDown,
+                proxyTCPUplinkBytes: state.proxyTCPUp,
+                proxyTCPDownlinkBytes: state.proxyTCPDown,
+                proxyUDPUplinkBytes: state.proxyUDPUp,
+                proxyUDPDownlinkBytes: state.proxyUDPDown,
                 policyBytes: topPolicies,
                 domainBytes: topDomains,
                 appBytes: topApps,
@@ -571,6 +702,8 @@ public final class TrafficCounter: Sendable {
                 domainUDPBytes: Self.slice(state.domainUDP, keys: Set(topDomains.keys)),
                 policyTCPBytes: Self.slice(state.policyTCP, keys: Set(topPolicies.keys)),
                 policyUDPBytes: Self.slice(state.policyUDP, keys: Set(topPolicies.keys)),
+                policyTCPTraffic: Self.slice(state.policyTCPTraffic, keys: Set(topPolicies.keys)),
+                policyUDPTraffic: Self.slice(state.policyUDPTraffic, keys: Set(topPolicies.keys)),
                 exitBytes: topExits,
                 exitTCPBytes: Self.slice(state.exitTCP, keys: Set(topExits.keys)),
                 exitUDPBytes: Self.slice(state.exitUDP, keys: Set(topExits.keys)),
@@ -617,7 +750,7 @@ public final class TrafficCounter: Sendable {
         }
     }
 
-    private static func slice(_ map: [String: UInt64], keys: Set<String>) -> [String: UInt64] {
+    private static func slice<V>(_ map: [String: V], keys: Set<String>) -> [String: V] {
         map.filter { keys.contains($0.key) }
     }
 

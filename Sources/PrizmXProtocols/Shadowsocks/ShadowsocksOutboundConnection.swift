@@ -55,6 +55,10 @@ public final class ShadowsocksOutboundConnection: OutboundConnection, @unchecked
         transport.state
     }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        transport.metadata
+    }
+
     private let preSharedKey: [UInt8]
     private let transport: NWStreamTransport
     /// Plaintext bytes sealed into one send.

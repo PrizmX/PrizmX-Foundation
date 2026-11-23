@@ -51,6 +51,10 @@ public final class AnyTLSOutboundConnection: OutboundConnection, @unchecked Send
         lifecycle.withLock { $0.state }
     }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        lifecycle.withLock { $0.stream?.metadata ?? OutboundConnectionMetadata() }
+    }
+
     /// Exposed so tests can inspect the exact `NWParameters.tls` configuration.
     public func makeTLSParameters() -> NWParameters {
         TLSClient.parameters(

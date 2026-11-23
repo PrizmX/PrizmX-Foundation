@@ -20,6 +20,7 @@ public final class SOCKS5OutboundConnection: OutboundConnection, @unchecked Send
     public let command: SOCKS5Command
 
     public var state: OutboundConnectionState { stream.state }
+    public var connectionMetadata: OutboundConnectionMetadata { stream.transport.metadata }
 
     /// `BND.ADDR` / `BND.PORT` from the request reply (the UDP relay for
     /// UDP ASSOCIATE). Set once `open()` succeeds.

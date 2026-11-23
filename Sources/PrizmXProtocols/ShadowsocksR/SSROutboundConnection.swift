@@ -37,6 +37,7 @@ public final class SSROutboundConnection: OutboundConnection, @unchecked Sendabl
     public let settings: ShadowsocksRSettings
 
     public var state: OutboundConnectionState { transport.state }
+    public var connectionMetadata: OutboundConnectionMetadata { transport.metadata }
 
     /// Plaintext bytes framed and encrypted per send.
     static let maxWriteBatch = 64 * 1024

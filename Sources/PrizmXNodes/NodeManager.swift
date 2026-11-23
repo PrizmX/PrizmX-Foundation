@@ -89,6 +89,23 @@ extension ProtocolConfig {
         case .direct: "Direct"
         }
     }
+
+    /// Upstream server endpoint for proxy protocols, or `nil` for `.direct`.
+    public var serverEndpoint: Endpoint? {
+        switch self {
+        case .shadowsocks(let server, _, _, _),
+             .vless(let server, _, _, _, _, _, _, _, _),
+             .trojan(let server, _, _, _, _),
+             .anytls(let server, _, _, _, _),
+             .vmess(let server, _, _, _, _),
+             .http(let server, _, _, _),
+             .socks5(let server, _, _, _),
+             .shadowsocksR(let server, _, _):
+            server
+        case .direct:
+            nil
+        }
+    }
 }
 
 /// A named outbound node (one Shadowsocks / VLESS / Direct configuration).

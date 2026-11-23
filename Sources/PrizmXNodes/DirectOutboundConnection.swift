@@ -21,6 +21,10 @@ public final class DirectOutboundConnection: OutboundConnection, @unchecked Send
 
     public var chain: [String] { [FlowRoute.direct] }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        lifecycle.withLock { $0.metadata }
+    }
+
     private let queue: DispatchQueue
     /// All mutable state lives behind this lock; I/O copies the connection
     /// reference out and never touches the NWConnection while holding it.
@@ -30,6 +34,7 @@ public final class DirectOutboundConnection: OutboundConnection, @unchecked Send
         var state: OutboundConnectionState = .idle
         var openTask: Task<Void, Error>?
         var connection: NWConnection?
+        var metadata = OutboundConnectionMetadata()
         var leftover = Data()
         var writeClosed = false
     }
@@ -179,6 +184,7 @@ public final class DirectOutboundConnection: OutboundConnection, @unchecked Send
                 let adopted = lifecycle.withLock { life -> Bool in
                     guard life.state != .closed else { return false }
                     life.connection = nw
+                    life.metadata = OutboundConnectionMetadata.from(nw)
                     life.state = .established
                     return true
                 }

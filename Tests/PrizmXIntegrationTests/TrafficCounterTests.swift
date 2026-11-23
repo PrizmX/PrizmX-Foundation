@@ -226,3 +226,35 @@ import PrizmXProtocols
     #expect(snapshot.udpConnections == 1)
     #expect(snapshot.activeConnections == 1)
 }
+
+@Test func trafficCounterSplitsDirectAndProxyByTCPAndUDP() {
+    let counter = TrafficCounter()
+    counter.addBytes(up: 10, down: 90, route: FlowRoute([FlowRoute.direct]), transport: .tcp)
+    counter.addBytes(up: 5, down: 15, route: FlowRoute([FlowRoute.direct]), transport: .udp)
+    counter.addBytes(up: 20, down: 180, route: FlowRoute(["HK-01", "Proxies"]), transport: .tcp)
+    counter.addBytes(up: 8, down: 32, route: FlowRoute(["HK-01", "Proxies"]), transport: .udp)
+
+    let snapshot = counter.snapshot()
+    #expect(snapshot.directTCPUplinkBytes == 10)
+    #expect(snapshot.directTCPDownlinkBytes == 90)
+    #expect(snapshot.directUDPUplinkBytes == 5)
+    #expect(snapshot.directUDPDownlinkBytes == 15)
+    #expect(snapshot.proxyTCPUplinkBytes == 20)
+    #expect(snapshot.proxyTCPDownlinkBytes == 180)
+    #expect(snapshot.proxyUDPUplinkBytes == 8)
+    #expect(snapshot.proxyUDPDownlinkBytes == 32)
+    #expect(snapshot.policyTCPTraffic["Proxies"] == TrafficByteCount(up: 20, down: 180))
+    #expect(snapshot.policyUDPTraffic["Proxies"] == TrafficByteCount(up: 8, down: 32))
+
+    let merged = snapshot.merging(snapshot)
+    #expect(merged.directTCPUplinkBytes == 20)
+    #expect(merged.directTCPDownlinkBytes == 180)
+    #expect(merged.directUDPUplinkBytes == 10)
+    #expect(merged.directUDPDownlinkBytes == 30)
+    #expect(merged.proxyTCPUplinkBytes == 40)
+    #expect(merged.proxyTCPDownlinkBytes == 360)
+    #expect(merged.proxyUDPUplinkBytes == 16)
+    #expect(merged.proxyUDPDownlinkBytes == 64)
+    #expect(merged.policyTCPTraffic["Proxies"] == TrafficByteCount(up: 40, down: 360))
+    #expect(merged.policyUDPTraffic["Proxies"] == TrafficByteCount(up: 16, down: 64))
+}

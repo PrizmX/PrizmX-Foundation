@@ -1,4 +1,100 @@
 import Foundation
+import Network
+import Security
+
+/// Transport and session metadata captured once an outbound connection is open.
+public struct OutboundConnectionMetadata: Sendable, Hashable, Codable, Equatable {
+    /// Physical egress interface name (e.g. `"en0"`, `"pdp_ip0"`).
+    public var interfaceName: String?
+    /// Resolved remote IP address dialed by the outbound socket.
+    public var remoteIP: String?
+    /// Negotiated TLS version and cipher suite (e.g. `"TLS 1.3 TLS_AES_128_GCM_SHA256"`).
+    public var tlsInfo: String?
+    /// Session reuse count for multiplexed protocols (e.g. AnyTLS stream index > 1).
+    public var reuseCount: Int?
+    /// Protocol name for reused sessions (e.g. `"AnyTLS"`).
+    public var reuseProtocol: String?
+
+    public init(
+        interfaceName: String? = nil,
+        remoteIP: String? = nil,
+        tlsInfo: String? = nil,
+        reuseCount: Int? = nil,
+        reuseProtocol: String? = nil
+    ) {
+        self.interfaceName = interfaceName
+        self.remoteIP = remoteIP
+        self.tlsInfo = tlsInfo
+        self.reuseCount = reuseCount
+        self.reuseProtocol = reuseProtocol
+    }
+
+    /// Extracts interface name, resolved remote IP, and negotiated TLS details
+    /// from a ready `NWConnection`.
+    public static func from(_ connection: NWConnection) -> OutboundConnectionMetadata {
+        let path = connection.currentPath
+        let interfaceName = path?.availableInterfaces.first?.name
+        let remoteIP: String? = {
+            guard case .hostPort(let host, _)? = path?.remoteEndpoint else { return nil }
+            var text = "\(host)".trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            if let scope = text.firstIndex(of: "%") {
+                text = String(text[..<scope])
+            }
+            return text.isEmpty ? nil : text
+        }()
+        let tlsInfo: String? = {
+            guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
+                return nil
+            }
+            let sec = metadata.securityProtocolMetadata
+            let version = Self.tlsVersionName(sec_protocol_metadata_get_negotiated_tls_protocol_version(sec))
+            let suite = Self.tlsCipherSuiteName(sec_protocol_metadata_get_negotiated_tls_ciphersuite(sec))
+            switch (version, suite) {
+            case let (v?, s?): return "\(v) \(s)"
+            case let (v?, nil): return v
+            case let (nil, s?): return s
+            default: return nil
+            }
+        }()
+        return OutboundConnectionMetadata(
+            interfaceName: interfaceName,
+            remoteIP: remoteIP,
+            tlsInfo: tlsInfo
+        )
+    }
+
+    private static func tlsVersionName(_ version: tls_protocol_version_t) -> String? {
+        switch version {
+        case .TLSv13: "TLS 1.3"
+        case .TLSv12: "TLS 1.2"
+        case .TLSv11: "TLS 1.1"
+        case .TLSv10: "TLS 1.0"
+        case .DTLSv12: "DTLS 1.2"
+        case .DTLSv10: "DTLS 1.0"
+        @unknown default: nil
+        }
+    }
+
+    private static func tlsCipherSuiteName(_ suite: tls_ciphersuite_t) -> String? {
+        switch suite {
+        case .AES_128_GCM_SHA256: "TLS_AES_128_GCM_SHA256"
+        case .AES_256_GCM_SHA384: "TLS_AES_256_GCM_SHA384"
+        case .CHACHA20_POLY1305_SHA256: "TLS_CHACHA20_POLY1305_SHA256"
+        case .ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+        case .ECDHE_ECDSA_WITH_AES_256_GCM_SHA384: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
+        case .ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+        case .ECDHE_RSA_WITH_AES_128_GCM_SHA256: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+        case .ECDHE_RSA_WITH_AES_256_GCM_SHA384: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+        case .ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
+        case .ECDHE_ECDSA_WITH_AES_128_CBC_SHA: "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"
+        case .ECDHE_ECDSA_WITH_AES_256_CBC_SHA: "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA"
+        case .ECDHE_RSA_WITH_AES_128_CBC_SHA: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"
+        case .ECDHE_RSA_WITH_AES_256_CBC_SHA: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"
+        default:
+            suite.rawValue == 0 ? nil : String(format: "0x%04X", suite.rawValue)
+        }
+    }
+}
 
 /// The state of an outbound connection over its lifetime.
 @frozen
@@ -97,6 +193,9 @@ public protocol OutboundConnection: Sendable {
 
     /// `true` when `closeWrite()` actually signals end-of-stream.
     var supportsHalfClose: Bool { get }
+
+    /// Transport and session metadata populated once the connection is open.
+    var connectionMetadata: OutboundConnectionMetadata { get }
 }
 
 // MARK: - Convenience API (copy once at the boundary; use the raw-buffer
@@ -108,6 +207,8 @@ extension OutboundConnection {
     public func closeWrite() async {}
 
     public var supportsHalfClose: Bool { false }
+
+    public var connectionMetadata: OutboundConnectionMetadata { OutboundConnectionMetadata() }
 
     /// Writes a byte array and returns the number of bytes written.
     ///

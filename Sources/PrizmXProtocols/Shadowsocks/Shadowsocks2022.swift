@@ -107,6 +107,7 @@ public final class Shadowsocks2022OutboundConnection: OutboundConnection, @unche
     public let plugin: ShadowsocksPlugin?
 
     public var state: OutboundConnectionState { transport.state }
+    public var connectionMetadata: OutboundConnectionMetadata { transport.metadata }
 
     private var cipher: ShadowsocksCipher { keys.cipher }
     private let transport: NWStreamTransport

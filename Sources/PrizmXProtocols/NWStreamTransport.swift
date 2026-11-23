@@ -33,6 +33,8 @@ final class NWStreamTransport: @unchecked Sendable {
     /// Framing between the protocol and the socket (WebSocket, gRPC, obfs).
     /// Installed during open, before `markEstablished`.
     private let layerBox = OSAllocatedUnfairLock<(any ByteStream)?>(initialState: nil)
+    /// Transport metadata (interface, resolved remote IP, negotiated TLS) captured on `.ready`.
+    private let metadataBox = OSAllocatedUnfairLock(initialState: OutboundConnectionMetadata())
 
     private struct Lifecycle {
         var state: OutboundConnectionState = .idle
@@ -42,6 +44,10 @@ final class NWStreamTransport: @unchecked Sendable {
 
     var connection: NWConnection? {
         connectionBox.withLock { $0 }
+    }
+
+    var metadata: OutboundConnectionMetadata {
+        metadataBox.withLock { $0 }
     }
 
     var isHandshakeFlushed: Bool {
@@ -142,6 +148,7 @@ final class NWStreamTransport: @unchecked Sendable {
                                 once.resume(with: .failure(TunnelEgress.LoopError()))
                                 return
                             }
+                            self?.metadataBox.withLock { $0 = OutboundConnectionMetadata.from(nw) }
                             nw.stateUpdateHandler = { [weak self] later in
                                 if case .failed = later { self?.markClosed() }
                                 if case .cancelled = later { self?.markClosed() }

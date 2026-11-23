@@ -61,6 +61,10 @@ public final class TrojanOutboundConnection: OutboundConnection, @unchecked Send
         transport.state
     }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        transport.metadata
+    }
+
     private let header: TrojanHeader
     private let transport: NWStreamTransport
     private var headerSent = false

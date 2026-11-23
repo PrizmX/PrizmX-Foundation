@@ -137,6 +137,8 @@ public enum EngineTCPRelay: Sendable {
         let outbound: any OutboundConnection
         let rule: String
         let policy: String
+        let ruleMatchMicroseconds: Int
+        let handshakeMilliseconds: Int
         do {
             let resolvedApp = attribution ?? lateResult.withLock { $0 }
             let context = RouteContext(
@@ -148,17 +150,21 @@ public enum EngineTCPRelay: Sendable {
                 processPath: resolvedApp?.executablePath,
                 destinationAddress: prepared.dialedAddress
             )
+            let dispatchStart = ContinuousClock.now
             let dispatched = try await engine.resolveAndDispatch(
                 target: target,
                 remoteClient: !isLocalClient,
                 context: context
             )
+            ruleMatchMicroseconds = max(0, Int(dispatchStart.duration(to: .now) / .microseconds(1)))
             outbound = dispatched.connection
             rule = dispatched.rule
             policy = dispatched.policy
+            let openStart = ContinuousClock.now
             try await DNSClient.$current.withValue(engine.dns) {
                 try await outbound.open()
             }
+            handshakeMilliseconds = max(0, Int(openStart.duration(to: .now) / .milliseconds(1)))
         } catch {
             lateTask?.cancel()
             TunnelLog.write(.error, "open \(target) failed: \(error.localizedDescription)")
@@ -188,6 +194,8 @@ public enum EngineTCPRelay: Sendable {
             retriedTUNAttribution = nil
         }
         let initialAttribution = attribution ?? retriedTUNAttribution ?? lateResult.withLock { $0 }
+        let outboundMeta = outbound.connectionMetadata
+        let remoteAddress = outboundMeta.remoteIP ?? prepared.dialedAddress?.description
         engine.traffic.flowDidBegin(
             FlowRecord(
                 id: flowID,
@@ -197,7 +205,14 @@ public enum EngineTCPRelay: Sendable {
                 closed: false,
                 rule: rule,
                 attribution: initialAttribution,
-                sourceHost: sourceHost
+                sourceHost: sourceHost,
+                handshakeMilliseconds: handshakeMilliseconds,
+                ruleMatchMicroseconds: ruleMatchMicroseconds,
+                remoteAddress: remoteAddress,
+                interfaceName: outboundMeta.interfaceName,
+                tlsInfo: outboundMeta.tlsInfo,
+                reuseCount: outboundMeta.reuseCount,
+                reuseProtocol: outboundMeta.reuseProtocol
             )
         )
         TunnelLog.write(
@@ -253,7 +268,14 @@ public enum EngineTCPRelay: Sendable {
                 closed: true,
                 rule: rule,
                 attribution: app.withLock { $0 },
-                sourceHost: sourceHost
+                sourceHost: sourceHost,
+                handshakeMilliseconds: handshakeMilliseconds,
+                ruleMatchMicroseconds: ruleMatchMicroseconds,
+                remoteAddress: remoteAddress,
+                interfaceName: outboundMeta.interfaceName,
+                tlsInfo: outboundMeta.tlsInfo,
+                reuseCount: outboundMeta.reuseCount,
+                reuseProtocol: outboundMeta.reuseProtocol
             )
         )
         TunnelLog.write(

@@ -102,6 +102,10 @@ public final class VLESSOutboundConnection: OutboundConnection, @unchecked Senda
         transport.state
     }
 
+    public var connectionMetadata: OutboundConnectionMetadata {
+        transport.metadata
+    }
+
     /// Downlink switched to raw passthrough after a Vision `direct` frame
     /// (tests / diagnostics).
     var downlinkIsRaw: Bool {
