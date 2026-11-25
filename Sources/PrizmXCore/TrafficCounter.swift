@@ -650,23 +650,47 @@ public final class TrafficCounter: Sendable {
         }
     }
 
-    public func snapshot() -> TrafficSnapshot {
+    /// Records one 1-second throughput sample into `rateHistory` without
+    /// copying flow lists or sorting ranking maps. Keeps Packet Tunnel
+    /// background wakeups near zero while preserving a full 60s waveform.
+    public func sampleRate() {
         lock.withLock { state in
-            let now = ContinuousClock.now
-            let elapsed = now - state.sampleAt
-            let seconds = max(durationSeconds(elapsed), 0.001)
-            let upRate = Double(state.uplinkBytes &- state.sampleUp) / seconds
-            let downRate = Double(state.downlinkBytes &- state.sampleDown) / seconds
-            state.sampleAt = now
-            state.sampleUp = state.uplinkBytes
-            state.sampleDown = state.downlinkBytes
-            state.rateHistory.append(RateSample(
-                timestamp: Date(),
-                uploadBytesPerSecond: upRate,
-                downloadBytesPerSecond: downRate
-            ))
-            if state.rateHistory.count > rateHistoryCap {
-                state.rateHistory.removeFirst(state.rateHistory.count - rateHistoryCap)
+            _ = recordRateSampleLocked(&state)
+        }
+    }
+
+    private func recordRateSampleLocked(_ state: inout State) -> (upRate: Double, downRate: Double) {
+        let now = ContinuousClock.now
+        let elapsed = now - state.sampleAt
+        let seconds = max(durationSeconds(elapsed), 0.001)
+        let upRate = Double(state.uplinkBytes &- state.sampleUp) / seconds
+        let downRate = Double(state.downlinkBytes &- state.sampleDown) / seconds
+        state.sampleAt = now
+        state.sampleUp = state.uplinkBytes
+        state.sampleDown = state.downlinkBytes
+        state.rateHistory.append(RateSample(
+            timestamp: Date(),
+            uploadBytesPerSecond: upRate,
+            downloadBytesPerSecond: downRate
+        ))
+        if state.rateHistory.count > rateHistoryCap {
+            state.rateHistory.removeFirst(state.rateHistory.count - rateHistoryCap)
+        }
+        return (upRate, downRate)
+    }
+
+    public func snapshot(recordSample: Bool = true) -> TrafficSnapshot {
+        lock.withLock { state in
+            let upRate: Double
+            let downRate: Double
+            if recordSample || state.rateHistory.isEmpty {
+                (upRate, downRate) = recordRateSampleLocked(&state)
+            } else if let latest = state.rateHistory.last {
+                upRate = latest.uploadBytesPerSecond
+                downRate = latest.downloadBytesPerSecond
+            } else {
+                upRate = 0
+                downRate = 0
             }
             let topApps = Self.top(state.apps, cap: snapshotMapCap)
             let topDomains = Self.top(state.domains, cap: snapshotMapCap)

@@ -222,7 +222,7 @@ public enum EngineFactory: Sendable {
         }
         guard let url, !tags.isEmpty else { return nil }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
             if data.first == UInt8(ascii: "{") {
                 return try parseGeosite(String(decoding: data, as: UTF8.self))
             }
