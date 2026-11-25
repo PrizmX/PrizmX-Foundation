@@ -40,12 +40,22 @@ public final class DNSClient: Sendable {
     private struct CachedEntry<Address: Sendable>: Sendable {
         var addresses: [Address]
         var expires: Date
+        var cachedAt: Date = Date()
+        var source: String? = nil
+        var latencyMs: Int? = nil
+    }
+
+    private struct LookupAnswer<Address: Sendable>: Sendable {
+        var addresses: [Address]
+        var ttl: TimeInterval
+        var source: String?
+        var latencyMs: Int?
     }
 
     private let cache = OSAllocatedUnfairLock<[CacheKey: CachedEntry<IPv4Address>]>(initialState: [:])
     /// AAAA answers, kept like `cache`.
     private let cache6 = OSAllocatedUnfairLock<[CacheKey: CachedEntry<IPv6Address>]>(initialState: [:])
-    private let inflight = OSAllocatedUnfairLock<[CacheKey: Task<([IPv4Address], TimeInterval), Error>]>(initialState: [:])
+    private let inflight = OSAllocatedUnfairLock<[CacheKey: Task<LookupAnswer<IPv4Address>, Error>]>(initialState: [:])
     private let bootstrapCache = OSAllocatedUnfairLock<[String: CachedEntry<IPv4Address>]>(initialState: [:])
     /// Last-known-good addresses per key, most-recent first. Set only on a
     /// *successful dial*, so forged/poisoned answers can never get in.
@@ -205,17 +215,28 @@ public final class DNSClient: Sendable {
         if let hit = cache.withLock({ $0[key] }), hit.expires > .now, !hit.addresses.isEmpty {
             return hit.addresses
         }
-        let task: Task<([IPv4Address], TimeInterval), Error> = inflight.withLock { map in
+        let task: Task<LookupAnswer<IPv4Address>, Error> = inflight.withLock { map in
             if let existing = map[key] { return existing }
             let spawned = Task { try await self.lookup(domain: key.domain, role: key.role) }
             map[key] = spawned
             return spawned
         }
         do {
-            let (addresses, ttl) = try await task.value
-            store(key, CachedEntry(addresses: addresses, expires: Date().addingTimeInterval(ttl)), in: cache)
+            let answer = try await task.value
+            let now = Date()
+            store(
+                key,
+                CachedEntry(
+                    addresses: answer.addresses,
+                    expires: now.addingTimeInterval(answer.ttl),
+                    cachedAt: now,
+                    source: answer.source,
+                    latencyMs: answer.latencyMs
+                ),
+                in: cache
+            )
             inflight.withLock { $0[key] = nil }
-            return addresses
+            return answer.addresses
         } catch {
             inflight.withLock { $0[key] = nil }
             throw error
@@ -273,11 +294,22 @@ public final class DNSClient: Sendable {
         case nil: endpoints = settings.endpoints(for: role)
         }
         guard !endpoints.isEmpty else { throw DNSError.noNameserver }
-        let (addresses, ttl) = try await collect(endpoints: endpoints, domain: domain, role: role) {
+        let answer = try await collect(endpoints: endpoints, domain: domain, role: role) {
             try await $0.queryAAAA(domain)
         }
-        store(key, CachedEntry(addresses: addresses, expires: Date().addingTimeInterval(ttl)), in: cache6)
-        return addresses
+        let now = Date()
+        store(
+            key,
+            CachedEntry(
+                addresses: answer.addresses,
+                expires: now.addingTimeInterval(answer.ttl),
+                cachedAt: now,
+                source: answer.source,
+                latencyMs: answer.latencyMs
+            ),
+            in: cache6
+        )
+        return answer.addresses
     }
 
     /// Addresses for `domain`, IPv4 first as in mihomo: its A records, or,
@@ -405,21 +437,28 @@ public final class DNSClient: Sendable {
     /// skips the failed-channel timeout dance.
     private func lastResortAnswers(domain: String, key: CacheKey, role: DNSRole) async throws -> [IPv4Address]? {
         guard role == .proxyServer, !lastResortNameservers.isEmpty else { return nil }
-        guard let (answers, ttl) = try? await query(
+        guard let answer = try? await query(
             endpoints: lastResortNameservers,
             domain: domain,
             role: role
         ) else { return nil }
-        let clean = answers.filter { !isBad(key, $0) }
+        let clean = answer.addresses.filter { !isBad(key, $0) }
         guard !clean.isEmpty else { return nil }
         TunnelLog.write(.info, "dns \(role) \(domain) last-resort → \(clean.map(\.description))")
+        let now = Date()
         cache.withLock {
-            $0[key] = CachedEntry(addresses: clean, expires: Date().addingTimeInterval(min(ttl, 120)))
+            $0[key] = CachedEntry(
+                addresses: clean,
+                expires: now.addingTimeInterval(min(answer.ttl, 120)),
+                cachedAt: now,
+                source: answer.source,
+                latencyMs: answer.latencyMs
+            )
         }
         return clean
     }
 
-    private func lookup(domain: String, role: DNSRole) async throws -> ([IPv4Address], TimeInterval) {
+    private func lookup(domain: String, role: DNSRole) async throws -> LookupAnswer<IPv4Address> {
         let settings = self.settings
         switch settings.profilePlan(for: domain, role: role) {
         case .upstreams(let endpoints)?:
@@ -448,21 +487,21 @@ public final class DNSClient: Sendable {
         filter: FallbackFilter,
         domain: String,
         role: DNSRole
-    ) async throws -> ([IPv4Address], TimeInterval) {
+    ) async throws -> LookupAnswer<IPv4Address> {
         // Unstructured: an accepted `nameserver` answer returns at once
         // instead of waiting out a slow or blocked fallback (an `async let`
         // would be awaited when the scope ends).
         let secondary = Task { try await self.query(endpoints: fallback, domain: domain, role: role) }
         // A do/catch, not `Result { try await … }`: the async Result
         // initializer is missing from the toolchain CI builds with.
-        let first: Result<([IPv4Address], TimeInterval), Error>
+        let first: Result<LookupAnswer<IPv4Address>, Error>
         do {
             first = .success(try await query(endpoints: main, domain: domain, role: role))
         } catch {
             first = .failure(error)
         }
         if case .success(let answer) = first,
-           !answer.0.contains(where: { filter.rejectsAddress?.matches($0) == true }) {
+           !answer.addresses.contains(where: { filter.rejectsAddress?.matches($0) == true }) {
             return answer
         }
         if let answer = try? await secondary.value { return answer }
@@ -473,7 +512,7 @@ public final class DNSClient: Sendable {
         endpoints: [NameserverEndpoint],
         domain: String,
         role: DNSRole
-    ) async throws -> ([IPv4Address], TimeInterval) {
+    ) async throws -> LookupAnswer<IPv4Address> {
         try await collect(endpoints: endpoints, domain: domain, role: role) { try await $0.query(domain) }
     }
 
@@ -486,15 +525,16 @@ public final class DNSClient: Sendable {
         domain: String,
         role: DNSRole,
         ask: @escaping @Sendable (any NameserverTransport) async throws -> [Record]
-    ) async throws -> ([Record.Address], TimeInterval) {
+    ) async throws -> LookupAnswer<Record.Address> {
         let transports = endpoints.compactMap { endpoint in makeTransport(endpoint).map { (endpoint, $0) } }
         guard !transports.isEmpty else { throw DNSError.noNameserver }
+        let started = ContinuousClock.now
         let collected = await withCheckedContinuation { (continuation: CheckedContinuation<QueryCollector<Record>.Result, Never>) in
             let collector = QueryCollector(expected: transports.count, continuation: continuation)
             for (endpoint, transport) in transports {
                 Task {
                     do {
-                        collector.add(.records(try await ask(transport)))
+                        collector.add(.records(try await ask(transport), source: endpoint.description))
                     } catch DNSError.timeout {
                         TunnelLog.write(.debug, "dns \(role) \(domain) via \(endpoint) timeout")
                         collector.add(.timeout)
@@ -505,6 +545,8 @@ public final class DNSClient: Sendable {
                 }
             }
         }
+        let elapsed = started.duration(to: .now)
+        let latencyMs = max(1, Int((Double(elapsed.components.seconds) * 1000) + (Double(elapsed.components.attoseconds) / 1e15)))
         guard !collected.records.isEmpty else {
             if collected.sawTimeout { throw DNSError.timeout }
             if let error = collected.lastError { throw error }
@@ -519,7 +561,12 @@ public final class DNSClient: Sendable {
         // Clamp: keep entries long enough to matter, short enough to follow
         // fast-flux CDN edges.
         let ttl = TimeInterval(min(max(minTTL ?? 30, 15), 300))
-        return (merged, ttl)
+        return LookupAnswer(
+            addresses: merged,
+            ttl: ttl,
+            source: collected.firstSource,
+            latencyMs: latencyMs
+        )
     }
 
     private func makeTransport(_ endpoint: NameserverEndpoint) -> (any NameserverTransport)? {
@@ -563,6 +610,159 @@ public final class DNSClient: Sendable {
             }
         }
         throw lastError
+    }
+
+    /// Snapshot of currently cached (non-expired) DNS answers and pinned
+    /// node hostnames, newest first.
+    public func cacheSnapshot(now: Date = Date()) -> [DNSCacheEntry] {
+        struct Acc {
+            var addresses: [String]
+            var hasV4: Bool
+            var hasV6: Bool
+            var expiresAt: Date?
+            var cachedAt: Date?
+            var source: String?
+            var latencyMs: Int?
+        }
+        var merged: [CacheKey: Acc] = [:]
+
+        let v4Entries: [(CacheKey, [String], Date, Date, String?, Int?)] = cache.withLock { map in
+            map.compactMap { key, entry in
+                guard entry.expires > now, !entry.addresses.isEmpty else { return nil }
+                return (key, entry.addresses.map(\.description), entry.expires, entry.cachedAt, entry.source, entry.latencyMs)
+            }
+        }
+        for (key, addresses, expires, cachedAt, source, latencyMs) in v4Entries {
+            merged[key] = Acc(
+                addresses: addresses,
+                hasV4: true,
+                hasV6: false,
+                expiresAt: expires,
+                cachedAt: cachedAt,
+                source: source,
+                latencyMs: latencyMs
+            )
+        }
+
+        let v6Entries: [(CacheKey, [String], Date, Date, String?, Int?)] = cache6.withLock { map in
+            map.compactMap { key, entry in
+                guard entry.expires > now, !entry.addresses.isEmpty else { return nil }
+                return (key, entry.addresses.map(\.description), entry.expires, entry.cachedAt, entry.source, entry.latencyMs)
+            }
+        }
+        for (key, v6, expires, cachedAt, source, latencyMs) in v6Entries {
+            if var existing = merged[key] {
+                existing.addresses.append(contentsOf: v6)
+                existing.hasV6 = true
+                if let currentExp = existing.expiresAt {
+                    existing.expiresAt = max(currentExp, expires)
+                } else {
+                    existing.expiresAt = expires
+                }
+                if let currentCached = existing.cachedAt {
+                    existing.cachedAt = max(currentCached, cachedAt)
+                } else {
+                    existing.cachedAt = cachedAt
+                }
+                if existing.source == nil { existing.source = source }
+                if existing.latencyMs == nil { existing.latencyMs = latencyMs }
+                merged[key] = existing
+            } else {
+                merged[key] = Acc(
+                    addresses: v6,
+                    hasV4: false,
+                    hasV6: true,
+                    expiresAt: expires,
+                    cachedAt: cachedAt,
+                    source: source,
+                    latencyMs: latencyMs
+                )
+            }
+        }
+
+        var entries: [DNSCacheEntry] = merged.map { key, value in
+            let recordType: String = switch (value.hasV4, value.hasV6) {
+            case (true, true): "A+AAAA"
+            case (false, true): "AAAA"
+            default: "A"
+            }
+            return DNSCacheEntry(
+                domain: key.domain,
+                addresses: value.addresses,
+                recordType: recordType,
+                role: key.role.description,
+                source: value.source,
+                cachedAt: value.cachedAt,
+                latencyMs: value.latencyMs,
+                expiresAt: value.expiresAt
+            )
+        }
+
+        let existingProxyDomains = Set(
+            entries.filter { $0.role == DNSRole.proxyServer.description }.map(\.domain)
+        )
+        for (host, addrs) in pinned where !addrs.isEmpty {
+            let domain = host.lowercased()
+            guard !existingProxyDomains.contains(domain) else { continue }
+            entries.append(DNSCacheEntry(
+                domain: domain,
+                addresses: addrs.map(\.description),
+                recordType: "A",
+                role: "pinned",
+                source: "App DNS Pin",
+                cachedAt: nil,
+                latencyMs: nil,
+                expiresAt: nil
+            ))
+        }
+
+        entries.sort {
+            switch ($0.cachedAt, $1.cachedAt) {
+            case let (lhs?, rhs?) where lhs != rhs: return lhs > rhs
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default:
+                if $0.domain != $1.domain { return $0.domain < $1.domain }
+                return $0.role < $1.role
+            }
+        }
+        return entries
+    }
+}
+
+/// Read-only snapshot of a cached DNS entry from `DNSClient`.
+public struct DNSCacheEntry: Sendable, Codable, Hashable, Identifiable {
+    public var domain: String
+    public var addresses: [String]
+    /// `"A"`, `"AAAA"`, or `"A+AAAA"`.
+    public var recordType: String
+    /// `"direct"`, `"proxy-server"`, or `"pinned"`.
+    public var role: String
+    public var source: String?
+    public var cachedAt: Date?
+    public var latencyMs: Int?
+    public var expiresAt: Date?
+
+    public var id: String { "\(role)|\(domain)" }
+
+    public init(
+        domain: String,
+        addresses: [String],
+        recordType: String = "A",
+        role: String,
+        source: String? = nil,
+        cachedAt: Date? = nil,
+        latencyMs: Int? = nil,
+        expiresAt: Date? = nil
+    ) {
+        self.domain = domain
+        self.addresses = addresses
+        self.recordType = recordType
+        self.role = role
+        self.source = source
+        self.cachedAt = cachedAt
+        self.latencyMs = latencyMs
+        self.expiresAt = expiresAt
     }
 }
 
@@ -649,13 +849,14 @@ extension DNSWire.AAAARecord: DNSAnswer {}
 /// Late answers are dropped.
 private final class QueryCollector<Record: Sendable>: @unchecked Sendable {
     enum Outcome {
-        case records([Record])
+        case records([Record], source: String)
         case timeout
         case failure(Error)
     }
 
     struct Result: Sendable {
         var records: [Record] = []
+        var firstSource: String?
         var sawTimeout = false
         var lastError: (any Error)?
     }
@@ -678,11 +879,14 @@ private final class QueryCollector<Record: Sendable>: @unchecked Sendable {
         remaining -= 1
         var startWindow = false
         switch outcome {
-        case .records(let records):
+        case .records(let records, let source):
             result.records += records
-            if !records.isEmpty, !windowStarted {
-                windowStarted = true
-                startWindow = true
+            if !records.isEmpty {
+                if result.firstSource == nil { result.firstSource = source }
+                if !windowStarted {
+                    windowStarted = true
+                    startWindow = true
+                }
             }
         case .timeout:
             result.sawTimeout = true

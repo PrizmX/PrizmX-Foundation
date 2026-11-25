@@ -27,4 +27,25 @@ public final class ASNMatcher: Sendable {
     public func lookup(ipv6 address: IPv6Address) -> UInt32? {
         database.record(ipv6: address) { GeoIPMatcher.readASNumber(&$0) }
     }
+
+    public func lookupRecord(ip: String) -> ASNRecord? {
+        if let v4 = IPv4Address(parsing: ip) {
+            return database.record(ipv4: v4) { GeoIPMatcher.readASRecord(&$0) }
+        }
+        if let v6 = IPv6Address(parsing: ip) {
+            return database.record(ipv6: v6) { GeoIPMatcher.readASRecord(&$0) }
+        }
+        return nil
+    }
+}
+
+/// Autonomous system number and organization name from `ASN.mmdb`.
+public struct ASNRecord: Sendable, Hashable {
+    public var number: UInt32
+    public var organization: String?
+
+    public init(number: UInt32, organization: String? = nil) {
+        self.number = number
+        self.organization = organization
+    }
 }

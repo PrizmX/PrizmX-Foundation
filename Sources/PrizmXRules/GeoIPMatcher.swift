@@ -317,20 +317,32 @@ public final class GeoIPMatcher: Sendable {
 
     /// `autonomous_system_number` of a GeoLite2-ASN record.
     static func readASNumber(_ cursor: inout MMDBCursor, depth: Int = 0) -> UInt32? {
+        readASRecord(&cursor, depth: depth)?.number
+    }
+
+    /// `autonomous_system_number` + `autonomous_system_organization` of a GeoLite2-ASN record.
+    static func readASRecord(_ cursor: inout MMDBCursor, depth: Int = 0) -> ASNRecord? {
         guard depth < maxDepth, let field = cursor.control() else { return nil }
         switch field {
         case .pointer(let target):
             var nested = cursor.at(target)
-            return readASNumber(&nested, depth: depth + 1)
+            return readASRecord(&nested, depth: depth + 1)
         case .value(7, let size):
+            var number: UInt32?
+            var org: String?
             for _ in 0..<size {
                 guard let key = readStringField(&cursor, depth: depth + 1) else { return nil }
-                if key == "autonomous_system_number" {
-                    return decodeField(&cursor, depth: depth + 1)?.uint.flatMap { UInt32(exactly: $0) }
+                switch key {
+                case "autonomous_system_number":
+                    number = decodeField(&cursor, depth: depth + 1)?.uint.flatMap { UInt32(exactly: $0) }
+                case "autonomous_system_organization":
+                    org = readStringField(&cursor, depth: depth + 1)
+                default:
+                    guard skipValue(&cursor, depth: depth + 1) else { return nil }
                 }
-                guard skipValue(&cursor, depth: depth + 1) else { return nil }
             }
-            return nil
+            guard let number else { return nil }
+            return ASNRecord(number: number, organization: org)
         default:
             return nil
         }

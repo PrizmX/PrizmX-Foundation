@@ -1,5 +1,6 @@
 import Foundation
 import PrizmXCore
+import PrizmXProtocols
 
 /// Versioned JSON IPC between the host app and the tunnel extensions
 /// (`NEPacketTunnelProvider`).
@@ -13,6 +14,7 @@ public enum TunnelIPC: Sendable {
     public enum Method: String, Sendable, Codable {
         case fetchMetrics
         case fetchProxyClients
+        case fetchDNSCache
         case selectNode
         case setOutboundMode
         case setCaptureMode
@@ -63,12 +65,14 @@ public enum TunnelIPC: Sendable {
         public var ok: Bool
         public var metrics: TrafficSnapshot?
         public var proxyClients: [LoopbackClient]?
+        public var dnsCache: [DNSCacheEntry]?
         public var error: String?
 
         public init(
             ok: Bool,
             metrics: TrafficSnapshot? = nil,
             proxyClients: [LoopbackClient]? = nil,
+            dnsCache: [DNSCacheEntry]? = nil,
             error: String? = nil,
             version: Int = TunnelIPC.protocolVersion
         ) {
@@ -76,14 +80,16 @@ public enum TunnelIPC: Sendable {
             self.ok = ok
             self.metrics = metrics
             self.proxyClients = proxyClients
+            self.dnsCache = dnsCache
             self.error = error
         }
 
         public static func success(
             metrics: TrafficSnapshot? = nil,
-            proxyClients: [LoopbackClient]? = nil
+            proxyClients: [LoopbackClient]? = nil,
+            dnsCache: [DNSCacheEntry]? = nil
         ) -> Response {
-            Response(ok: true, metrics: metrics, proxyClients: proxyClients)
+            Response(ok: true, metrics: metrics, proxyClients: proxyClients, dnsCache: dnsCache)
         }
 
         public static func failure(_ message: String) -> Response {
@@ -129,6 +135,17 @@ public enum TunnelIPC: Sendable {
         let response = try decodeResponse(from: data)
         if let proxyClients = response.proxyClients {
             return proxyClients
+        }
+        if response.ok {
+            return []
+        }
+        throw TunnelIPCError.ipcFailed(response.error ?? "provider error")
+    }
+
+    public static func dnsCache(from data: Data?) throws -> [DNSCacheEntry] {
+        let response = try decodeResponse(from: data)
+        if let dnsCache = response.dnsCache {
+            return dnsCache
         }
         if response.ok {
             return []

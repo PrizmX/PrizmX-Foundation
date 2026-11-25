@@ -11,9 +11,15 @@ public enum CapturePreferenceStore: Sendable {
     public static let relativePath = "tunnel/capture.json"
 
     public struct State: Sendable, Codable, Equatable {
+        #if os(iOS)
+        public static let defaultAllTraffic = true
+        #else
+        public static let defaultAllTraffic = false
+        #endif
+
         public var allTraffic: Bool
 
-        public init(allTraffic: Bool = false) {
+        public init(allTraffic: Bool = State.defaultAllTraffic) {
             self.allTraffic = allTraffic
         }
     }
