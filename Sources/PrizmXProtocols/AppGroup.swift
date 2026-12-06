@@ -14,14 +14,17 @@ import Foundation
 ///   `group.` prefix. (The iOS app is a shell today; this keeps the
 ///   Foundation iOS target correct for when it gains the tunnel.)
 public enum PrizmXAppGroup: Sendable {
-    #if os(macOS)
+    /// Reads an optional host-configured `PrizmXAppGroupIdentifier` from Info.plist
+    /// before falling back to the platform default.
     public static let identifier: String = {
-        switch Bundle.main.bundleIdentifier {
-        case "app.prizmx", "app.prizmx.packet-tunnel": "N49M3Z72D3.group.app.prizmx.store"
-        default: "N49M3Z72D3.group.app.prizmx"
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "PrizmXAppGroupIdentifier") as? String,
+           !configured.isEmpty {
+            return configured
         }
+        #if os(macOS)
+        return "N49M3Z72D3.group.app.prizmx"
+        #else
+        return "group.app.prizmx"
+        #endif
     }()
-    #else
-    public static let identifier = "group.app.prizmx"
-    #endif
 }
