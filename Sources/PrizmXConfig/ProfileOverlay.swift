@@ -18,13 +18,15 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
     /// matcher syntax: no-resolve, DOMAIN-WILDCARD, DST-PORT, IP-ASN, AND/OR/NOT).
     public var rawRules: [String]
     public var groups: [OverlayGroup]
+    /// User-added outbound nodes merged on top of the profile body.
+    public var nodes: [OverlayNode]
     /// Static host overrides contributed by enabled Modules.
     public var hosts: [String: [String]]
     /// Extra FakeIP bypass patterns contributed by enabled Modules.
     public var fakeIPFilters: [String]
 
     public var isEmpty: Bool {
-        rules.isEmpty && rawRules.isEmpty && groups.isEmpty && hosts.isEmpty && fakeIPFilters.isEmpty
+        rules.isEmpty && rawRules.isEmpty && groups.isEmpty && nodes.isEmpty && hosts.isEmpty && fakeIPFilters.isEmpty
     }
 
     public init(
@@ -32,6 +34,7 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
         rules: [OverlayRule] = [],
         rawRules: [String] = [],
         groups: [OverlayGroup] = [],
+        nodes: [OverlayNode] = [],
         hosts: [String: [String]] = [:],
         fakeIPFilters: [String] = []
     ) {
@@ -39,12 +42,13 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
         self.rules = rules
         self.rawRules = rawRules
         self.groups = groups
+        self.nodes = nodes
         self.hosts = hosts
         self.fakeIPFilters = fakeIPFilters
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, rules, rawRules, groups, hosts, fakeIPFilters
+        case version, rules, rawRules, groups, nodes, hosts, fakeIPFilters
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +57,7 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
         rules = try c.decodeIfPresent([OverlayRule].self, forKey: .rules) ?? []
         rawRules = try c.decodeIfPresent([String].self, forKey: .rawRules) ?? []
         groups = try c.decodeIfPresent([OverlayGroup].self, forKey: .groups) ?? []
+        nodes = try c.decodeIfPresent([OverlayNode].self, forKey: .nodes) ?? []
         hosts = try c.decodeIfPresent([String: [String]].self, forKey: .hosts) ?? [:]
         fakeIPFilters = try c.decodeIfPresent([String].self, forKey: .fakeIPFilters) ?? []
     }
@@ -70,19 +75,35 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
             rules: rules + other.rules,
             rawRules: rawRules + other.rawRules,
             groups: other.groups + groups,
+            nodes: other.nodes + nodes,
             hosts: mergedHosts,
             fakeIPFilters: mergedFilters
         )
     }
 
-    /// Prepends overlay rules and merges overlay groups onto a parsed body.
+    /// Prepends overlay rules and merges overlay nodes & groups onto a parsed body.
     public func apply(to parsed: (Router, NodeManager)) throws -> (Router, NodeManager) {
         guard !isEmpty else { return parsed }
         let parser = ClashConfigParser()
         let compiledLocal = try rules.map { try $0.compile() }
         let compiledRaw = rawRules.flatMap { (try? parser.parseRule($0)) ?? [] }
         let compiledRules = compiledLocal + compiledRaw
-        let nodes = Array(parsed.1.nodesByID.values)
+
+        var nodesByID = parsed.1.nodesByID
+        var groupInjections: [(nodeID: String, groups: [String])] = []
+        for item in self.nodes {
+            guard let compiled = try? item.compile() else { continue }
+            switch compiled.id.uppercased() {
+            case "DIRECT", "REJECT", "REJECT-DROP":
+                continue
+            default:
+                nodesByID[compiled.id] = compiled
+                if !item.groupNames.isEmpty {
+                    groupInjections.append((compiled.id, item.groupNames))
+                }
+            }
+        }
+
         var groups = parsed.1.groups
         for item in self.groups {
             let compiled = item.compile()
@@ -94,11 +115,32 @@ public struct ProfileOverlay: Sendable, Hashable, Codable, Equatable {
                 merge(compiled, into: &groups)
             }
         }
+
+        for injection in groupInjections {
+            for targetGroup in injection.groups {
+                guard let index = groups.firstIndex(where: { $0.name == targetGroup }) else { continue }
+                let existing = groups[index]
+                guard !existing.nodeIDs.contains(injection.nodeID) else { continue }
+                let nextIDs = existing.nodeIDs + [injection.nodeID]
+                groups[index] = PolicyGroup(
+                    name: existing.name,
+                    mode: existing.mode,
+                    nodeIDs: nextIDs,
+                    selectedNodeID: existing.selectedNodeID ?? injection.nodeID,
+                    iconURL: existing.iconURL,
+                    testURL: existing.testURL,
+                    interval: existing.interval,
+                    tolerance: existing.tolerance,
+                    loadBalanceStrategy: existing.loadBalanceStrategy
+                )
+            }
+        }
+
         let router = Router(
             rules: compiledRules + parsed.0.rules,
             default: parsed.0.defaultPolicy
         )
-        return (router, NodeManager(nodes: nodes, groups: groups))
+        return (router, NodeManager(nodes: Array(nodesByID.values), groups: groups))
     }
 
     private func merge(_ compiled: PolicyGroup, into groups: inout [PolicyGroup]) {
