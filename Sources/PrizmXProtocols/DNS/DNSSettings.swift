@@ -357,6 +357,64 @@ public enum PhysicalDNSSnapshot: Sendable {
         return []
         #endif
     }
+
+    /// Private IPv4 resolvers for LAN reverse DNS: DHCP-assigned DNS and the
+    /// active physical router, even when the user overrode Setup DNS with a
+    /// public resolver (e.g. 114.114.114.114) or the VPN holds PrimaryService.
+    public static func capturePrivateResolvers() -> [String] {
+        #if os(macOS)
+        guard let store = SCDynamicStoreCreate(nil, "PrizmX.DNS" as CFString, nil, nil) else {
+            return []
+        }
+        var results: [String] = []
+        var seen: Set<String> = []
+        func appendIfPrivate(_ address: String?) {
+            guard let address,
+                  NameserverAddress.isUsableIPv4(address),
+                  NameserverAddress.isPrivateIPv4(address),
+                  seen.insert(address).inserted else { return }
+            results.append(address)
+        }
+        func collect(service: String) {
+            if let dns = SCDynamicStoreCopyValue(
+                store,
+                "State:/Network/Service/\(service)/DNS" as CFString
+            ) as? [String: Any],
+               let addresses = dns["ServerAddresses"] as? [String] {
+                for address in addresses { appendIfPrivate(address) }
+            }
+            if let ipv4 = SCDynamicStoreCopyValue(
+                store,
+                "State:/Network/Service/\(service)/IPv4" as CFString
+            ) as? [String: Any] {
+                appendIfPrivate(ipv4["Router"] as? String)
+            }
+        }
+        let globalIPv4 = SCDynamicStoreCopyValue(
+            store,
+            "State:/Network/Global/IPv4" as CFString
+        ) as? [String: Any]
+        let primary = globalIPv4?["PrimaryService"] as? String
+        if let primary {
+            collect(service: primary)
+        }
+        appendIfPrivate(globalIPv4?["Router"] as? String)
+        let order = (SCDynamicStoreCopyValue(
+            store,
+            "Setup:/Network/Global/IPv4" as CFString
+        ) as? [String: Any])?["ServiceOrder"] as? [String] ?? []
+        for service in order where service != primary {
+            guard SCDynamicStoreCopyValue(
+                store,
+                "State:/Network/Service/\(service)/IPv4" as CFString
+            ) != nil else { continue }
+            collect(service: service)
+        }
+        return results
+        #else
+        return []
+        #endif
+    }
 }
 
 public enum NameserverAddress: Sendable {

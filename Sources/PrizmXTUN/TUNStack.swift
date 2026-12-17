@@ -515,14 +515,23 @@ public actor TUNStack {
     private func answerOther(query: DNSQuery) {
         let local = DNSMessage.response(id: query.id, question: query.question)
         let type = query.question.type
-        guard type != 64, type != 65, let dns, !DNSForwarder.isFakeIPReverseName(query.question.name) else {
+        let name = query.question.name
+        guard type != 64,
+              type != 65,
+              let dns,
+              !DNSForwarder.isFakeIPReverseName(name),
+              !DNSForwarder.isLocalOnlyReverseName(name) else {
             writeDNSReply(local, to: query)
             return
         }
         let mailbox = self.mailbox
         let settings = dns.settings
         Task {
-            let answer = await DNSForwarder.forward(query.raw, settings: settings) ?? local
+            let answer = await DNSForwarder.forward(
+                query.raw,
+                question: query.question,
+                settings: settings
+            ) ?? local
             let reply = Self.encode(answer, to: query)
             mailbox.write(bytes: reply, protocolFamily: query.isIPv6 ? 30 : AddressFamily.inet)
         }

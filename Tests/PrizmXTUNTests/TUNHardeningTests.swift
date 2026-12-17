@@ -135,9 +135,61 @@ private final class LockedFlows: @unchecked Sendable {
     #expect(DNSForwarder.isFakeIPReverseName(
         "3.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.2.7.4.6.9.1.9.1.4.1.5.4.1.1.d.f.ip6.arpa"
     ))
-    #expect(DNSForwarder.isAnswer(Data([0x12, 0x34, 0x81]), to: Data([0x12, 0x34, 0x01])))
-    #expect(!DNSForwarder.isAnswer(Data([0x12, 0x35, 0x81]), to: Data([0x12, 0x34, 0x01])))
-    #expect(!DNSForwarder.isAnswer(Data([0x12, 0x34, 0x01]), to: Data([0x12, 0x34, 0x01])))
+    let query = Data([0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+    let validReply = Data([0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+    let wrongIDReply = Data([0x12, 0x35, 0x81, 0x80, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+    let notResponse = Data([0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+    let zeroQuestionReply = Data([0x12, 0x34, 0x81, 0x03, 0x00, 0x00, 0, 0, 0, 1, 0, 0])
+    #expect(DNSForwarder.isAnswer(validReply, to: query))
+    #expect(!DNSForwarder.isAnswer(wrongIDReply, to: query))
+    #expect(!DNSForwarder.isAnswer(notResponse, to: query))
+    #expect(!DNSForwarder.isAnswer(zeroQuestionReply, to: query))
+}
+
+@Test func dnsForwarderRoutesPrivateAndLocalReverseNames() {
+    #expect(DNSForwarder.isLocalOnlyReverseName("1.0.0.127.in-addr.arpa"))
+    #expect(DNSForwarder.isLocalOnlyReverseName("10.1.254.169.in-addr.arpa."))
+    #expect(DNSForwarder.isLocalOnlyReverseName("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa"))
+    #expect(DNSForwarder.isLocalOnlyReverseName("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa"))
+    #expect(!DNSForwarder.isLocalOnlyReverseName("1.31.168.192.in-addr.arpa"))
+
+    #expect(DNSForwarder.privateReverseIPv4("1.31.168.192.in-addr.arpa") == "192.168.31.1")
+    #expect(DNSForwarder.privateReverseIPv4("5.0.0.10.IN-ADDR.ARPA.") == "10.0.0.5")
+    #expect(DNSForwarder.privateReverseIPv4("2.0.16.172.in-addr.arpa") == "172.16.0.2")
+    #expect(DNSForwarder.privateReverseIPv4("2.0.32.172.in-addr.arpa") == nil)
+    #expect(DNSForwarder.privateReverseIPv4("8.8.8.8.in-addr.arpa") == nil)
+    #expect(DNSForwarder.privateReverseIPv4("1.2.254.169.in-addr.arpa") == nil)
+    #expect(DNSForwarder.isPrivateIPv6ReverseName("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa"))
+
+    let settings = DNSSettings.bootstrap(physicalIPs: ["114.114.114.114", "10.0.0.53"])
+    let targets = DNSForwarder.privateTargets(
+        for: "192.168.31.40",
+        settings: settings,
+        physicalResolvers: ["192.168.31.1", "114.114.114.114"]
+    )
+    #expect(targets.map(\.address) == ["10.0.0.53", "192.168.31.1"])
+
+    let fallbackOnly = DNSForwarder.privateTargets(
+        for: "192.168.31.40",
+        settings: DNSSettings.bootstrap(physicalIPs: ["114.114.114.114"]),
+        physicalResolvers: []
+    )
+    #expect(fallbackOnly.map(\.address) == ["192.168.31.1"])
+}
+
+@Test func fakeIPModeAnswersLocalOnlyPTRImmediatelyWithNODATA() async throws {
+    let captured = CapturedPackets()
+    let dns = DNSClient(settings: .bootstrap(physicalIPs: ["192.0.2.1"]), persistenceURL: nil)
+    let stack = TUNStack(fakeIP: FakeIPAllocator(), dns: dns, onOutput: { captured.append($0) })
+    await stack.start()
+    await stack.input(packets: [dnsQueryPacket(name: "1.0.0.127.in-addr.arpa", type: 12, id: 0x5151)])
+
+    let replies = captured.all.filter { $0.count > 28 && $0[9] == 17 }
+    let reply = try #require(replies.first, "expected an immediate local reply")
+    let dnsReply = reply.dropFirst(28)
+    #expect(dnsReply[dnsReply.startIndex] == 0x51 && dnsReply[dnsReply.startIndex + 1] == 0x51)
+    #expect(dnsReply[dnsReply.startIndex + 6] == 0 && dnsReply[dnsReply.startIndex + 7] == 0)
+    await stack.stop()
 }
 
 // MARK: - HTTPS / SVCB stay local in FakeIP mode
